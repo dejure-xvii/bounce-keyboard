@@ -49,10 +49,11 @@ public class KeyboardView extends View {
         void onHide();
         void onPasteClip();
         void onSuggestion(String word);
+        void onClipsToggle();
     }
 
     static final int T_CHAR = 0, T_SHIFT = 1, T_DEL = 2, T_SYM = 3, T_LETTERS = 4, T_LANG = 5,
-            T_ENTER = 6, T_SPACE = 7, T_SYM2 = 8, T_SETTINGS = 9, T_CLIP = 10, T_HIDE = 11, T_SUGG = 12;
+            T_ENTER = 6, T_SPACE = 7, T_SYM2 = 8, T_SETTINGS = 9, T_CLIP = 10, T_HIDE = 11, T_SUGG = 12, T_CLIPS = 13;
 
     static final int MODE_LETTERS = 0, MODE_SYM = 1, MODE_SYM2 = 2;
 
@@ -130,6 +131,8 @@ public class KeyboardView extends View {
     private final Key keySettings = new Key(T_SETTINGS, "", null, 0);
     private final Key keyClip = new Key(T_CLIP, "", null, 0);
     private final Key keyHide = new Key(T_HIDE, "", null, 0);
+    private final Key keyClips = new Key(T_CLIPS, "", null, 0);
+    private boolean clipsOpen;
 
     // анимация смены языка на пробеле
     private long langAnimStart;
@@ -250,12 +253,21 @@ public class KeyboardView extends View {
         invalidate();
     }
 
+    public void setClipsOpen(boolean open) {
+        clipsOpen = open;
+        cancelAllPointers();
+        invalidate();
+    }
+
+    public int getStripHeight() {
+        return (int) stripH;
+    }
+
     private void rebuildStrip() {
         strip.clear();
         strip.add(keySettings);
-        if (suggestions.isEmpty()) {
-            strip.add(keyClip);
-        } else {
+        strip.add(keyClips);
+        {
             for (int i = 0; i < suggestions.size(); i++) {
                 Key k = new Key(T_SUGG, suggestions.get(i), null, 0);
                 k.primary = i == 0;
@@ -381,8 +393,9 @@ public class KeyboardView extends View {
 
         float btn = 48 * dp;
         keySettings.rect.set(padX, 0, padX + btn, stripH);
+        keyClips.rect.set(padX + btn, 0, padX + 2 * btn, stripH);
         keyHide.rect.set(w - padX - btn, 0, w - padX, stripH);
-        float midL = padX + btn + 4 * dp, midR = w - padX - btn - 4 * dp;
+        float midL = padX + 2 * btn + 4 * dp, midR = w - padX - btn - 4 * dp;
         keyClip.rect.set(midL + 4 * dp, 7 * dp, midR - 4 * dp, stripH - 7 * dp);
         int n = suggestions.size();
         if (n > 0) {
@@ -487,13 +500,15 @@ public class KeyboardView extends View {
             drawKey(c, k);
         }
         if (langAnimT(now) < 1f) animating = true;
-        for (List<Key> row : rows) {
-            for (Key k : row) {
-                animating |= step(k, now);
-                drawKey(c, k);
+        if (!clipsOpen) {
+            for (List<Key> row : rows) {
+                for (Key k : row) {
+                    animating |= step(k, now);
+                    drawKey(c, k);
+                }
             }
+            if (popupPtr != null) drawPopup(c);
         }
-        if (popupPtr != null) drawPopup(c);
 
         if (animating) tick();
     }
@@ -510,6 +525,8 @@ public class KeyboardView extends View {
             case T_HIDE:
             case T_SUGG:
                 return 0;
+            case T_CLIPS:
+                return clipsOpen ? COLOR_KEY : 0;
             case T_SHIFT:
                 return shift == 2 ? COLOR_KEY_ACTIVE : COLOR_KEY_SPECIAL;
             default:
@@ -596,6 +613,18 @@ public class KeyboardView extends View {
                     text.setColor(0xA6FFFFFF);
                     drawCentered(c, langLabel(russian), cx, cy);
                 }
+                break;
+            }
+            case T_CLIPS: {
+                // мини-список: точки и строки
+                stroke.setColor(clipsOpen ? COLOR_LABEL : 0xB3FFFFFF);
+                fill.setColor(clipsOpen ? COLOR_LABEL : 0xB3FFFFFF);
+                for (int i = -1; i <= 1; i++) {
+                    float y = cy + i * 5.5f * u;
+                    c.drawCircle(cx - 7 * u, y, 1.3f * u, fill);
+                    c.drawLine(cx - 3 * u, y, cx + 8 * u, y, stroke);
+                }
+                stroke.setColor(COLOR_LABEL);
                 break;
             }
             case T_SUGG: {
@@ -732,7 +761,7 @@ public class KeyboardView extends View {
     // ---------------------------------------------------------------- касания
 
     private Key keyAt(float x, float y) {
-        if (y < stripH) {
+        if (y < stripH || clipsOpen) {
             for (Key k : strip) {
                 if (k.type == T_CLIP && clipText == null) continue;
                 tmp.set(k.rect);
@@ -927,6 +956,9 @@ public class KeyboardView extends View {
                 break;
             case T_SUGG:
                 listener.onSuggestion(k.label);
+                break;
+            case T_CLIPS:
+                listener.onClipsToggle();
                 break;
             case T_ENTER:
                 listener.onEnter();

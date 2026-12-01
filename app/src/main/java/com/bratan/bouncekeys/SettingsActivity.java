@@ -102,6 +102,7 @@ public class SettingsActivity extends Activity {
 
         addHeader(ll, "Настройки");
         addSwitch(ll, "Подсказки слов сверху", "suggest", true);
+        addSwitch(ll, "Заглавная буква в начале предложения", "autocaps", true);
         addSwitch(ll, "Вибрация при нажатии", "vibrate", true);
         addSwitch(ll, "Звук клавиш", "sound", false);
         addSwitch(ll, "Размытие фона (Android 12+)", "blur", true);
@@ -148,7 +149,7 @@ public class SettingsActivity extends Activity {
                 + "• Долгое нажатие на пробел и вести палец — двигать курсор\n"
                 + "• Двойной пробел — точка\n"
                 + "• Сверху — подсказки слов (запоминает твои слова)\n"
-                + "• Пока подсказок нет — сверху вставка из буфера обмена\n"
+                + "• Значок списка рядом с шестерёнкой — всё скопированное\n"
                 + "• Долгое нажатие на шестерёнку — выбор другой клавиатуры");
         tips.setTextSize(14);
         tips.setAlpha(0.75f);

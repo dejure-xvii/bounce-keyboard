@@ -2,6 +2,9 @@ package com.bratan.bouncekeys;
 
 import android.app.Dialog;
 import android.content.ClipData;
+import android.content.ClipDescription;
+import android.os.PersistableBundle;
+import android.widget.FrameLayout;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -32,11 +35,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-public class BounceIME extends InputMethodService implements KeyboardView.Listener {
+public class BounceIME extends InputMethodService implements KeyboardView.Listener, ClipPanel.Listener {
 
     static final String PREFS = "bounce";
 
     private KeyboardView kv;
+    private ClipPanel clipPanel;
+    private ClipHistory clips;
+    private ClipboardManager clipboard;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipListener = this::captureClip;
 
     private final WordDict dictRu = new WordDict();
     private final WordDict dictEn = new WordDict();
@@ -48,6 +55,9 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
     public void onCreate() {
         super.onCreate();
         loadUserWords();
+        clips = new ClipHistory(this);
+        clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard != null) clipboard.addPrimaryClipChangedListener(clipListener);
         new Thread(() -> {
             dictRu.load(this, "ru.txt");
             dictEn.load(this, "en.txt");
@@ -57,6 +67,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
     @Override
     public void onDestroy() {
         saveUserWords();
+        if (clipboard != null) clipboard.removePrimaryClipChangedListener(clipListener);
         super.onDestroy();
     }
 
@@ -70,7 +81,20 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         kv.setListener(this);
         kv.setRussian(prefs().getBoolean("lang_ru", true));
         applyPrefs();
-        return kv;
+
+        clipPanel = new ClipPanel(this);
+        clipPanel.setHistory(clips);
+        clipPanel.setListener(this);
+        clipPanel.setVisibility(View.GONE);
+
+        FrameLayout root = new FrameLayout(this);
+        root.addView(kv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        lp.topMargin = kv.getStripHeight();
+        root.addView(clipPanel, lp);
+        return root;
     }
 
     private void applyPrefs() {
@@ -93,7 +117,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         kv.startInput(cls == InputType.TYPE_CLASS_NUMBER
                 || cls == InputType.TYPE_CLASS_PHONE
                 || cls == InputType.TYPE_CLASS_DATETIME);
-        kv.setClip(readClip());
+        captureClip();
         selStart = info.initialSelStart;
         selEnd = info.initialSelEnd;
         updateShift();
@@ -105,6 +129,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
     public void onFinishInputView(boolean finishingInput) {
         super.onFinishInputView(finishingInput);
         if (kv != null) kv.setSuggestions(null);
+        showClips(false);
         if (userDirty > 0) saveUserWords();
     }
 
@@ -129,7 +154,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         InputConnection ic = getCurrentInputConnection();
         EditorInfo ei = getCurrentInputEditorInfo();
         boolean caps = false;
-        if (ic != null && ei != null
+        if (ic != null && ei != null && prefs().getBoolean("autocaps", true)
                 && (ei.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT) {
             caps = ic.getCursorCapsMode(ei.inputType) != 0;
         }
@@ -279,6 +304,50 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
             }
         }
         kv.setBlurred(on);
+    }
+
+    // ---------------------------------------------------------------- «Скопированное»
+
+    private void captureClip() {
+        if (clips == null || clipboard == null) return;
+        try {
+            ClipData cd = clipboard.getPrimaryClip();
+            if (cd == null || cd.getItemCount() == 0) return;
+            ClipDescription desc = cd.getDescription();
+            if (desc != null) {
+                PersistableBundle ex = desc.getExtras();
+                // пароли из менеджеров паролей не сохраняем
+                if (ex != null && ex.getBoolean("android.content.extra.IS_SENSITIVE", false)) return;
+            }
+            CharSequence t = cd.getItemAt(0).coerceToText(this);
+            if (t != null && clips.add(t.toString()) && clipPanel != null
+                    && clipPanel.getVisibility() == View.VISIBLE) {
+                clipPanel.refresh();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void showClips(boolean open) {
+        if (clipPanel == null || kv == null) return;
+        if (open) {
+            captureClip();
+            clipPanel.refresh();
+        }
+        clipPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+        kv.setClipsOpen(open);
+    }
+
+    @Override
+    public void onClipsToggle() {
+        showClips(clipPanel == null || clipPanel.getVisibility() != View.VISIBLE);
+    }
+
+    @Override
+    public void onClipPick(String text) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) ic.commitText(text, 1);
+        if (kv != null) kv.postDelayed(() -> showClips(false), 200);
     }
 
     private String readClip() {
