@@ -12,6 +12,7 @@ Android 12+, настройка высоты прыжка.
 
 Словари частот слов: [FrequencyWords](https://github.com/hermitdave/FrequencyWords)
 (Hermit Dave, лицензия MIT).
+3D-эмодзи: [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) (Microsoft, лицензия MIT).
 
 ## Как получить APK (без компьютера с Android Studio)
 

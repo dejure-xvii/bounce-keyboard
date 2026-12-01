@@ -102,6 +102,7 @@ public class SettingsActivity extends Activity {
 
         addHeader(ll, "Настройки");
         addSwitch(ll, "Подсказки слов сверху", "suggest", true);
+        addSwitch(ll, "Автоисправление (Т9)", "autocorrect", true);
         addSwitch(ll, "Заглавная буква в начале предложения", "autocaps", true);
         addSwitch(ll, "Вибрация при нажатии", "vibrate", true);
         addSwitch(ll, "Звук клавиш", "sound", false);
@@ -150,6 +151,8 @@ public class SettingsActivity extends Activity {
                 + "• Двойной пробел — точка\n"
                 + "• Сверху — подсказки слов (запоминает твои слова)\n"
                 + "• Значок списка рядом с шестерёнкой — всё скопированное\n"
+                + "• Долгое нажатие на запятую — эмодзи\n"
+                + "• Т9 исправляет опечатку при пробеле; Backspace сразу после — вернуть как было\n"
                 + "• Долгое нажатие на шестерёнку — выбор другой клавиатуры");
         tips.setTextSize(14);
         tips.setAlpha(0.75f);

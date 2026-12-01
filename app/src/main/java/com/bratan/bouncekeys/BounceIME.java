@@ -41,6 +41,9 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
 
     private KeyboardView kv;
     private ClipPanel clipPanel;
+    private EmojiPanel emojiPanel;
+    // последнее автоисправление — чтобы Backspace мог его отменить
+    private String acOriginal, acFixed, acSuffix;
     private ClipHistory clips;
     private ClipboardManager clipboard;
     private final ClipboardManager.OnPrimaryClipChangedListener clipListener = this::captureClip;
@@ -94,6 +97,31 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
         lp.topMargin = kv.getStripHeight();
         root.addView(clipPanel, lp);
+
+        emojiPanel = new EmojiPanel(this);
+        emojiPanel.setListener(new EmojiPanel.Listener() {
+            @Override
+            public void onEmojiPick(String emoji) {
+                acOriginal = null;
+                InputConnection ic = getCurrentInputConnection();
+                if (ic != null) ic.commitText(emoji, 1);
+            }
+
+            @Override
+            public void onEmojiDelete() {
+                onDelete();
+            }
+
+            @Override
+            public void onEmojiClose() {
+                showPanel(0);
+            }
+        });
+        emojiPanel.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp2 = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+        lp2.topMargin = kv.getStripHeight();
+        root.addView(emojiPanel, lp2);
         return root;
     }
 
@@ -129,7 +157,8 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
     public void onFinishInputView(boolean finishingInput) {
         super.onFinishInputView(finishingInput);
         if (kv != null) kv.setSuggestions(null);
-        showClips(false);
+        showPanel(0);
+        acOriginal = null;
         if (userDirty > 0) saveUserWords();
     }
 
@@ -237,6 +266,43 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         kv.setSuggestions(out);
     }
 
+    /** Т9: исправленное слово или null, если исправлять не нужно. */
+    private String autocorrect(String typed) {
+        if (!prefs().getBoolean("autocorrect", true) || typed.length() < 3) return null;
+        for (int i = 0; i < typed.length(); i++) {
+            char ch = typed.charAt(i);
+            if (!Character.isLetter(ch)) return null;
+            if (i > 0 && Character.isUpperCase(ch)) return null; // аббревиатуры не трогаем
+        }
+        String lw = typed.toLowerCase(Locale.ROOT);
+        boolean cyr = isCyrillic(lw.charAt(0));
+        WordDict d = cyr ? dictRu : dictEn;
+        String key = cyr ? lw.replace('ё', 'е') : lw;
+        if (d.contains(lw) || d.contains(key)) return null;
+        Integer known = userWords.get(lw);
+        if (known != null && known >= 2) return null;
+        String fix = d.bestCorrection(key, userWords);
+        return fix == null ? null : matchCase(fix, typed);
+    }
+
+    /** Перед пробелом/знаком: исправляем опечатку и запоминаем слово. */
+    private void finishWord(InputConnection ic) {
+        acOriginal = null;
+        if (!suggestField(getCurrentInputEditorInfo())) return;
+        String w = currentWord(ic);
+        if (w.isEmpty()) return;
+        String fix = autocorrect(w);
+        if (fix != null && !fix.equals(w)) {
+            ic.deleteSurroundingText(w.length(), 0);
+            ic.commitText(fix, 1);
+            acOriginal = w;
+            acFixed = fix;
+            learn(fix);
+        } else {
+            learn(w);
+        }
+    }
+
     private void learn(String word) {
         if (word == null || word.length() < 2) return;
         String lw = word.toLowerCase(Locale.ROOT);
@@ -277,6 +343,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
     public void onSuggestion(String word) {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
+        acOriginal = null;
         String typed = currentWord(ic);
         ic.beginBatchEdit();
         if (!typed.isEmpty()) ic.deleteSurroundingText(typed.length(), 0);
@@ -328,26 +395,35 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         }
     }
 
-    private void showClips(boolean open) {
-        if (clipPanel == null || kv == null) return;
-        if (open) {
+    /** 0 — клавиатура, 1 — «Скопированное», 2 — эмодзи. */
+    private void showPanel(int panel) {
+        if (clipPanel == null || emojiPanel == null || kv == null) return;
+        if (panel == 1) {
             captureClip();
             clipPanel.refresh();
         }
-        clipPanel.setVisibility(open ? View.VISIBLE : View.GONE);
-        kv.setClipsOpen(open);
+        if (panel == 2 && emojiPanel.getVisibility() != View.VISIBLE) emojiPanel.rebuild();
+        clipPanel.setVisibility(panel == 1 ? View.VISIBLE : View.GONE);
+        emojiPanel.setVisibility(panel == 2 ? View.VISIBLE : View.GONE);
+        kv.setClipsOpen(panel == 1);
+        kv.setRowsHidden(panel != 0);
     }
 
     @Override
     public void onClipsToggle() {
-        showClips(clipPanel == null || clipPanel.getVisibility() != View.VISIBLE);
+        showPanel(clipPanel != null && clipPanel.getVisibility() == View.VISIBLE ? 0 : 1);
+    }
+
+    @Override
+    public void onEmoji() {
+        showPanel(2);
     }
 
     @Override
     public void onClipPick(String text) {
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) ic.commitText(text, 1);
-        if (kv != null) kv.postDelayed(() -> showClips(false), 200);
+        if (kv != null) kv.postDelayed(() -> showPanel(0), 200);
     }
 
     private String readClip() {
@@ -370,9 +446,17 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
     public void onText(String text) {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
-        if (text.length() == 1 && ".,!?;:)".indexOf(text.charAt(0)) >= 0 && suggestField(getCurrentInputEditorInfo())) {
-            learn(currentWord(ic));
+        if (text.length() == 1 && ".,!?;:)".indexOf(text.charAt(0)) >= 0) {
+            ic.beginBatchEdit();
+            finishWord(ic);
+            String fixedOrig = acOriginal;
+            ic.commitText(text, 1);
+            ic.endBatchEdit();
+            acOriginal = fixedOrig;
+            acSuffix = text;
+            return;
         }
+        acOriginal = null;
         ic.commitText(text, 1);
     }
 
@@ -381,7 +465,10 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
         // двойной пробел → точка
-        if (suggestField(getCurrentInputEditorInfo())) learn(currentWord(ic));
+        ic.beginBatchEdit();
+        finishWord(ic);
+        String fixedOrig = acOriginal;
+        ic.endBatchEdit();
         CharSequence before = ic.getTextBeforeCursor(2, 0);
         if (before != null && before.length() == 2 && before.charAt(1) == ' '
                 && Character.isLetterOrDigit(before.charAt(0))) {
@@ -392,12 +479,31 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         } else {
             ic.commitText(" ", 1);
         }
+        acOriginal = fixedOrig;
+        acSuffix = " ";
     }
 
     @Override
     public void onDelete() {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
+        // Backspace сразу после автоисправления — возвращаем как было написано
+        if (acOriginal != null && acFixed != null && acSuffix != null) {
+            String done = acFixed + acSuffix;
+            CharSequence b = ic.getTextBeforeCursor(done.length(), 0);
+            String orig = acOriginal;
+            acOriginal = null;
+            if (b != null && b.toString().equals(done)) {
+                ic.beginBatchEdit();
+                ic.deleteSurroundingText(done.length(), 0);
+                ic.commitText(orig, 1);
+                ic.endBatchEdit();
+                // запоминаем слово, чтобы больше его не исправлять
+                learn(orig);
+                learn(orig);
+                return;
+            }
+        }
         CharSequence sel = ic.getSelectedText(0);
         if (sel != null && sel.length() > 0) {
             ic.commitText("", 1);
@@ -411,6 +517,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         InputConnection ic = getCurrentInputConnection();
         EditorInfo ei = getCurrentInputEditorInfo();
         if (ic == null || ei == null) return;
+        acOriginal = null;
         int action = ei.imeOptions & EditorInfo.IME_MASK_ACTION;
         boolean noAction = (ei.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0;
         if (!noAction && action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
@@ -424,6 +531,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
 
     @Override
     public void onCursor(int dir) {
+        acOriginal = null;
         sendDownUpKeyEvents(dir < 0 ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT);
     }
 

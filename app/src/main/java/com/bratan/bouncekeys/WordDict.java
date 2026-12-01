@@ -115,6 +115,64 @@ final class WordDict {
         }
     }
 
+    /**
+     * Автоисправление (Т9): лучшее похожее слово из словаря или null.
+     * Ищем среди слов на ту же букву с 1 ошибкой (для длинных слов — до 2),
+     * перестановка соседних букв считается одной ошибкой.
+     */
+    String bestCorrection(String word, Map<String, Integer> user) {
+        if (!ready || word.length() < 3) return null;
+        String[] ws = words;
+        int[] fs = freqs;
+        int len = word.length();
+        int maxD = len >= 8 ? 2 : 1;
+        char c0 = word.charAt(0);
+        int i = Arrays.binarySearch(ws, String.valueOf(c0));
+        if (i < 0) i = -i - 1;
+        String best = null;
+        double bestScore = 0;
+        for (; i < ws.length && ws[i].charAt(0) == c0; i++) {
+            String w = ws[i];
+            if (Math.abs(w.length() - len) > maxD) continue;
+            if (fs[i] < 30) continue;
+            int d = distance(word, w, maxD);
+            if (d > maxD || d == 0) continue;
+            double score = (fs[i] + boost(user, w)) * (d == 1 ? 1.0 : 0.04);
+            if (score > bestScore) {
+                bestScore = score;
+                best = w;
+            }
+        }
+        return best;
+    }
+
+    /** Расстояние Дамерау–Левенштейна (OSA) с ранним выходом, если больше max. */
+    static int distance(String a, String b, int max) {
+        int la = a.length(), lb = b.length();
+        int[] pp = new int[lb + 1], p = new int[lb + 1], c = new int[lb + 1];
+        for (int j = 0; j <= lb; j++) p[j] = j;
+        for (int i = 1; i <= la; i++) {
+            c[0] = i;
+            int rowMin = i;
+            char ca = a.charAt(i - 1);
+            for (int j = 1; j <= lb; j++) {
+                char cb = b.charAt(j - 1);
+                int v = Math.min(Math.min(p[j] + 1, c[j - 1] + 1), p[j - 1] + (ca == cb ? 0 : 1));
+                if (i > 1 && j > 1 && ca == b.charAt(j - 2) && a.charAt(i - 2) == cb) {
+                    v = Math.min(v, pp[j - 2] + 1);
+                }
+                c[j] = v;
+                if (v < rowMin) rowMin = v;
+            }
+            if (rowMin > max) return max + 1;
+            int[] t = pp;
+            pp = p;
+            p = c;
+            c = t;
+        }
+        return p[lb];
+    }
+
     /** Минимальное расстояние Левенштейна между a и каким-либо началом слова w. */
     static int prefixDistance(String a, String w) {
         int la = a.length();

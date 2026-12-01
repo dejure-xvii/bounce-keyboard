@@ -50,6 +50,7 @@ public class KeyboardView extends View {
         void onPasteClip();
         void onSuggestion(String word);
         void onClipsToggle();
+        void onEmoji();
     }
 
     static final int T_CHAR = 0, T_SHIFT = 1, T_DEL = 2, T_SYM = 3, T_LETTERS = 4, T_LANG = 5,
@@ -133,6 +134,7 @@ public class KeyboardView extends View {
     private final Key keyHide = new Key(T_HIDE, "", null, 0);
     private final Key keyClips = new Key(T_CLIPS, "", null, 0);
     private boolean clipsOpen;
+    private boolean rowsHidden;
 
     // анимация смены языка на пробеле
     private long langAnimStart;
@@ -255,6 +257,12 @@ public class KeyboardView extends View {
 
     public void setClipsOpen(boolean open) {
         clipsOpen = open;
+        invalidate();
+    }
+
+    /** Спрятать клавиши (поверх открыта панель «Скопированное» или эмодзи). */
+    public void setRowsHidden(boolean hidden) {
+        rowsHidden = hidden;
         cancelAllPointers();
         invalidate();
     }
@@ -347,7 +355,7 @@ public class KeyboardView extends View {
         List<Key> b = new ArrayList<>();
         if (mode == MODE_LETTERS) b.add(new Key(T_SYM, "123", null, 1.3f * f));
         else b.add(new Key(T_LETTERS, russian ? "АБВ" : "ABC", null, 1.3f * f));
-        b.add(new Key(T_CHAR, ",", split(";:"), 1.1f * f));
+        b.add(new Key(T_CHAR, ",", null, 1.1f * f));
         b.add(new Key(T_SPACE, "", null, 5.6f * f));
         b.add(new Key(T_CHAR, ".", split("…!?"), 1.1f * f));
         b.add(new Key(T_ENTER, "", null, 1.9f * f));
@@ -500,7 +508,7 @@ public class KeyboardView extends View {
             drawKey(c, k);
         }
         if (langAnimT(now) < 1f) animating = true;
-        if (!clipsOpen) {
+        if (!rowsHidden) {
             for (List<Key> row : rows) {
                 for (Key k : row) {
                     animating |= step(k, now);
@@ -561,6 +569,21 @@ public class KeyboardView extends View {
             text.setColor(COLOR_HINT);
             text.setAlpha((int) (Color.alpha(COLOR_HINT) * clamp01(1f - 0.7f * p)));
             c.drawText(k.alts[0], cx, r.top + 11 * dp, text);
+        }
+
+        // маленький смайлик на запятой — подсказка, что там эмодзи
+        if (k.type == T_CHAR && ",".equals(k.label)) {
+            float hx = cx, hy = r.top + 10 * dp, hr = 3.6f * dp;
+            int a = (int) (0x99 * clamp01(1f - 0.7f * p));
+            float sw = stroke.getStrokeWidth();
+            stroke.setStrokeWidth(1.1f * dp);
+            stroke.setColor(COLOR_HINT);
+            stroke.setAlpha(a);
+            c.drawCircle(hx, hy, hr, stroke);
+            tmp.set(hx - 2f * dp, hy - 1.6f * dp, hx + 2f * dp, hy + 2.2f * dp);
+            c.drawArc(tmp, 20, 140, false, stroke);
+            stroke.setStrokeWidth(sw);
+            stroke.setColor(COLOR_LABEL);
         }
 
         c.save();
@@ -761,7 +784,7 @@ public class KeyboardView extends View {
     // ---------------------------------------------------------------- касания
 
     private Key keyAt(float x, float y) {
-        if (y < stripH || clipsOpen) {
+        if (y < stripH || rowsHidden) {
             for (Key k : strip) {
                 if (k.type == T_CLIP && clipText == null) continue;
                 tmp.set(k.rect);
@@ -824,7 +847,16 @@ public class KeyboardView extends View {
 
     private void scheduleLong(final Ptr p) {
         Key k = p.key;
-        if (k.type == T_CHAR && k.alts != null) {
+        if (k.type == T_CHAR && ",".equals(k.label)) {
+            // долгое нажатие на запятую — эмодзи
+            p.longPress = () -> {
+                p.longPress = null;
+                p.cancelled = true;
+                feedback(T_CHAR);
+                if (listener != null) listener.onEmoji();
+            };
+            handler.postDelayed(p.longPress, 380);
+        } else if (k.type == T_CHAR && k.alts != null) {
             p.longPress = () -> showPopup(p);
             handler.postDelayed(p.longPress, 380);
         } else if (k.type == T_SPACE) {
