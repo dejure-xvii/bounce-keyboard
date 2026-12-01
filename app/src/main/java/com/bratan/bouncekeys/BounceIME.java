@@ -18,11 +18,47 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
 public class BounceIME extends InputMethodService implements KeyboardView.Listener {
 
     static final String PREFS = "bounce";
 
     private KeyboardView kv;
+
+    private final WordDict dictRu = new WordDict();
+    private final WordDict dictEn = new WordDict();
+    private final HashMap<String, Integer> userWords = new HashMap<>();
+    private int userDirty;
+    private int selStart = -1, selEnd = -1;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        loadUserWords();
+        new Thread(() -> {
+            dictRu.load(this, "ru.txt");
+            dictEn.load(this, "en.txt");
+        }, "dict-loader").start();
+    }
+
+    @Override
+    public void onDestroy() {
+        saveUserWords();
+        super.onDestroy();
+    }
 
     SharedPreferences prefs() {
         return getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -58,8 +94,18 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
                 || cls == InputType.TYPE_CLASS_PHONE
                 || cls == InputType.TYPE_CLASS_DATETIME);
         kv.setClip(readClip());
+        selStart = info.initialSelStart;
+        selEnd = info.initialSelEnd;
         updateShift();
+        updateSuggestions();
         applyBlur();
+    }
+
+    @Override
+    public void onFinishInputView(boolean finishingInput) {
+        super.onFinishInputView(finishingInput);
+        if (kv != null) kv.setSuggestions(null);
+        if (userDirty > 0) saveUserWords();
     }
 
     @Override
@@ -72,7 +118,10 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
     public void onUpdateSelection(int oldSelStart, int oldSelEnd, int newSelStart, int newSelEnd,
                                   int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd);
+        selStart = newSelStart;
+        selEnd = newSelEnd;
         updateShift();
+        updateSuggestions();
     }
 
     private void updateShift() {
@@ -85,6 +134,130 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
             caps = ic.getCursorCapsMode(ei.inputType) != 0;
         }
         kv.setAutoShift(caps);
+    }
+
+    // ---------------------------------------------------------------- подсказки слов
+
+    private boolean suggestField(EditorInfo ei) {
+        if (ei == null || !prefs().getBoolean("suggest", true)) return false;
+        int t = ei.inputType;
+        if ((t & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return false;
+        int v = t & InputType.TYPE_MASK_VARIATION;
+        return v != InputType.TYPE_TEXT_VARIATION_PASSWORD
+                && v != InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                && v != InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                && v != InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                && v != InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+                && v != InputType.TYPE_TEXT_VARIATION_URI;
+    }
+
+    private static boolean wordChar(char c) {
+        return Character.isLetter(c) || c == '-' || c == '\'';
+    }
+
+    /** Слово, которое сейчас набирается (буквы прямо перед курсором). */
+    private String currentWord(InputConnection ic) {
+        CharSequence after = ic.getTextAfterCursor(1, 0);
+        if (after != null && after.length() > 0 && Character.isLetter(after.charAt(0))) return "";
+        CharSequence b = ic.getTextBeforeCursor(48, 0);
+        if (b == null) return "";
+        int i = b.length();
+        while (i > 0 && wordChar(b.charAt(i - 1))) i--;
+        while (i < b.length() && !Character.isLetter(b.charAt(i))) i++; // без дефиса/апострофа в начале
+        return b.subSequence(i, b.length()).toString();
+    }
+
+    private static boolean isCyrillic(char c) {
+        return Character.UnicodeBlock.of(c) == Character.UnicodeBlock.CYRILLIC;
+    }
+
+    private static String matchCase(String sugg, String typed) {
+        if (typed.length() > 1 && typed.equals(typed.toUpperCase(Locale.ROOT))
+                && !typed.equals(typed.toLowerCase(Locale.ROOT))) {
+            return sugg.toUpperCase(Locale.ROOT);
+        }
+        if (Character.isUpperCase(typed.charAt(0))) {
+            return Character.toUpperCase(sugg.charAt(0)) + sugg.substring(1);
+        }
+        return sugg;
+    }
+
+    private void updateSuggestions() {
+        if (kv == null) return;
+        InputConnection ic = getCurrentInputConnection();
+        EditorInfo ei = getCurrentInputEditorInfo();
+        if (ic == null || !suggestField(ei) || selStart != selEnd) {
+            kv.setSuggestions(null);
+            return;
+        }
+        String typed = currentWord(ic);
+        if (typed.isEmpty()) {
+            kv.setSuggestions(null);
+            return;
+        }
+        String lw = typed.toLowerCase(Locale.ROOT);
+        boolean cyr = isCyrillic(lw.charAt(0));
+        WordDict d = cyr ? dictRu : dictEn;
+        WordDict.Top top = new WordDict.Top(3);
+        d.suggest(cyr ? lw.replace('ё', 'е') : lw, top, userWords);
+        if (cyr && lw.indexOf('ё') >= 0) d.suggest(lw, top, userWords);
+        for (Map.Entry<String, Integer> e : userWords.entrySet()) {
+            String w = e.getKey();
+            if (w.startsWith(lw) && !d.contains(w) && e.getValue() >= 2) {
+                top.add(w, e.getValue() * WordDict.USER_BOOST);
+            }
+        }
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < top.count; i++) out.add(matchCase(top.w[i], typed));
+        kv.setSuggestions(out);
+    }
+
+    private void learn(String word) {
+        if (word == null || word.length() < 2) return;
+        String lw = word.toLowerCase(Locale.ROOT);
+        if (!userWords.containsKey(lw) && userWords.size() > 5000) return;
+        Integer c = userWords.get(lw);
+        userWords.put(lw, c == null ? 1 : c + 1);
+        if (++userDirty >= 10) saveUserWords();
+    }
+
+    private File userFile() {
+        return new File(getFilesDir(), "user_words.txt");
+    }
+
+    private void loadUserWords() {
+        File f = userFile();
+        if (!f.exists()) return;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                int t = line.indexOf('\t');
+                if (t > 0) userWords.put(line.substring(0, t), Integer.parseInt(line.substring(t + 1).trim()));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void saveUserWords() {
+        userDirty = 0;
+        try (Writer w = new OutputStreamWriter(new FileOutputStream(userFile()), StandardCharsets.UTF_8)) {
+            for (Map.Entry<String, Integer> e : userWords.entrySet()) {
+                w.write(e.getKey() + "\t" + e.getValue() + "\n");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void onSuggestion(String word) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        String typed = currentWord(ic);
+        ic.beginBatchEdit();
+        if (!typed.isEmpty()) ic.deleteSurroundingText(typed.length(), 0);
+        ic.commitText(word + " ", 1);
+        ic.endBatchEdit();
+        learn(word);
     }
 
     /** Размытие фона под клавиатурой (Android 12+, если устройство поддерживает). */
@@ -127,7 +300,11 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
     @Override
     public void onText(String text) {
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null) ic.commitText(text, 1);
+        if (ic == null) return;
+        if (text.length() == 1 && ".,!?;:)".indexOf(text.charAt(0)) >= 0 && suggestField(getCurrentInputEditorInfo())) {
+            learn(currentWord(ic));
+        }
+        ic.commitText(text, 1);
     }
 
     @Override
@@ -135,6 +312,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
         // двойной пробел → точка
+        if (suggestField(getCurrentInputEditorInfo())) learn(currentWord(ic));
         CharSequence before = ic.getTextBeforeCursor(2, 0);
         if (before != null && before.length() == 2 && before.charAt(1) == ' '
                 && Character.isLetterOrDigit(before.charAt(0))) {

@@ -48,10 +48,11 @@ public class KeyboardView extends View {
         void onSettings();
         void onHide();
         void onPasteClip();
+        void onSuggestion(String word);
     }
 
     static final int T_CHAR = 0, T_SHIFT = 1, T_DEL = 2, T_SYM = 3, T_LETTERS = 4, T_LANG = 5,
-            T_ENTER = 6, T_SPACE = 7, T_SYM2 = 8, T_SETTINGS = 9, T_CLIP = 10, T_HIDE = 11;
+            T_ENTER = 6, T_SPACE = 7, T_SYM2 = 8, T_SETTINGS = 9, T_CLIP = 10, T_HIDE = 11, T_SUGG = 12;
 
     static final int MODE_LETTERS = 0, MODE_SYM = 1, MODE_SYM2 = 2;
 
@@ -72,6 +73,7 @@ public class KeyboardView extends View {
         final String[] alts;
         final float weight;
         final RectF rect = new RectF();
+        boolean primary;
 
         // анимация
         float p;            // 0 — покой, 1 — нажата (может уходить чуть ниже 0 при отскоке)
@@ -95,7 +97,9 @@ public class KeyboardView extends View {
         float downX, downY, lastX;
         boolean popup;
         int sel;
-        boolean cursorMoved;
+        float curX;
+        boolean cursorMode;
+        boolean langSwitched;
         boolean cancelled;
         Runnable longPress;
     }
@@ -122,6 +126,14 @@ public class KeyboardView extends View {
 
     private final List<List<Key>> rows = new ArrayList<>();
     private final List<Key> strip = new ArrayList<>();
+    private final List<String> suggestions = new ArrayList<>();
+    private final Key keySettings = new Key(T_SETTINGS, "", null, 0);
+    private final Key keyClip = new Key(T_CLIP, "", null, 0);
+    private final Key keyHide = new Key(T_HIDE, "", null, 0);
+
+    // анимация смены языка на пробеле
+    private long langAnimStart;
+    private int langAnimDir = 1;
     private float units = 11f;
 
     private float liftPx;
@@ -170,9 +182,7 @@ public class KeyboardView extends View {
         vibrator = context.getSystemService(Vibrator.class);
         audio = context.getSystemService(AudioManager.class);
 
-        strip.add(new Key(T_SETTINGS, "", null, 0));
-        strip.add(new Key(T_CLIP, "", null, 0));
-        strip.add(new Key(T_HIDE, "", null, 0));
+        rebuildStrip();
 
         setHapticFeedbackEnabled(true);
         build();
@@ -227,6 +237,32 @@ public class KeyboardView extends View {
         }
         clipText = clip;
         invalidate();
+    }
+
+    /** Подсказки слов в верхней полосе (null/пусто — показываем буфер обмена). */
+    public void setSuggestions(List<String> s) {
+        List<String> n = s == null ? new ArrayList<>() : s;
+        if (n.equals(suggestions)) return;
+        suggestions.clear();
+        suggestions.addAll(n);
+        rebuildStrip();
+        layoutKeys();
+        invalidate();
+    }
+
+    private void rebuildStrip() {
+        strip.clear();
+        strip.add(keySettings);
+        if (suggestions.isEmpty()) {
+            strip.add(keyClip);
+        } else {
+            for (int i = 0; i < suggestions.size(); i++) {
+                Key k = new Key(T_SUGG, suggestions.get(i), null, 0);
+                k.primary = i == 0;
+                strip.add(k);
+            }
+        }
+        strip.add(keyHide);
     }
 
     // ---------------------------------------------------------------- раскладки
@@ -299,9 +335,8 @@ public class KeyboardView extends View {
         List<Key> b = new ArrayList<>();
         if (mode == MODE_LETTERS) b.add(new Key(T_SYM, "123", null, 1.3f * f));
         else b.add(new Key(T_LETTERS, russian ? "АБВ" : "ABC", null, 1.3f * f));
-        b.add(new Key(T_LANG, "", null, 1.1f * f));
         b.add(new Key(T_CHAR, ",", split(";:"), 1.1f * f));
-        b.add(new Key(T_SPACE, "", null, 4.5f * f));
+        b.add(new Key(T_SPACE, "", null, 5.6f * f));
         b.add(new Key(T_CHAR, ".", split("…!?"), 1.1f * f));
         b.add(new Key(T_ENTER, "", null, 1.9f * f));
         rows.add(b);
@@ -345,9 +380,20 @@ public class KeyboardView extends View {
         if (w <= 0) return;
 
         float btn = 48 * dp;
-        strip.get(0).rect.set(padX, 0, padX + btn, stripH);
-        strip.get(2).rect.set(w - padX - btn, 0, w - padX, stripH);
-        strip.get(1).rect.set(padX + btn + 8 * dp, 7 * dp, w - padX - btn - 8 * dp, stripH - 7 * dp);
+        keySettings.rect.set(padX, 0, padX + btn, stripH);
+        keyHide.rect.set(w - padX - btn, 0, w - padX, stripH);
+        float midL = padX + btn + 4 * dp, midR = w - padX - btn - 4 * dp;
+        keyClip.rect.set(midL + 4 * dp, 7 * dp, midR - 4 * dp, stripH - 7 * dp);
+        int n = suggestions.size();
+        if (n > 0) {
+            float slot = (midR - midL) / n;
+            int i = 0;
+            for (Key k : strip) {
+                if (k.type != T_SUGG) continue;
+                k.rect.set(midL + i * slot, 0, midL + (i + 1) * slot, stripH);
+                i++;
+            }
+        }
 
         float unitW = (w - 2 * padX) / units;
         for (int r = 0; r < rows.size(); r++) {
@@ -428,11 +474,19 @@ public class KeyboardView extends View {
         fill.setColor(blurred ? COLOR_BG_BLUR : COLOR_BG);
         c.drawRect(0, 0, getWidth(), getHeight(), fill);
 
+        boolean firstSugg = true;
+        fill.setColor(0x26FFFFFF);
+        for (Key k : strip) {
+            if (k.type != T_SUGG) continue;
+            if (!firstSugg) c.drawRect(k.rect.left - 0.5f * dp, 13 * dp, k.rect.left + 0.5f * dp, stripH - 13 * dp, fill);
+            firstSugg = false;
+        }
         for (Key k : strip) {
             animating |= step(k, now);
             if (k.type == T_CLIP && clipText == null) continue;
             drawKey(c, k);
         }
+        if (langAnimT(now) < 1f) animating = true;
         for (List<Key> row : rows) {
             for (Key k : row) {
                 animating |= step(k, now);
@@ -454,6 +508,7 @@ public class KeyboardView extends View {
             case T_SETTINGS:
             case T_CLIP:
             case T_HIDE:
+            case T_SUGG:
                 return 0;
             case T_SHIFT:
                 return shift == 2 ? COLOR_KEY_ACTIVE : COLOR_KEY_SPECIAL;
@@ -522,9 +577,34 @@ public class KeyboardView extends View {
                 break;
             }
             case T_SPACE: {
-                text.setColor(0xA6FFFFFF);
                 text.setTextSize(13.5f * sp);
-                drawCentered(c, russian ? "‹  Русский  ›" : "‹  English  ›", cx, cy);
+                float t = langAnimT(SystemClock.uptimeMillis());
+                if (t < 1f) {
+                    // старое название уезжает в сторону свайпа, новое въезжает с другой стороны
+                    float e = 1f - (1f - t) * (1f - t) * (1f - t);
+                    float shiftW = k.rect.width() * 0.55f;
+                    c.save();
+                    c.clipRect(k.rect);
+                    text.setColor(0xA6FFFFFF);
+                    text.setAlpha((int) (0xA6 * (1f - e)));
+                    drawCentered(c, langLabel(!russian), cx + langAnimDir * shiftW * e, cy);
+                    text.setColor(0xA6FFFFFF);
+                    text.setAlpha((int) (0xA6 * e));
+                    drawCentered(c, langLabel(russian), cx - langAnimDir * shiftW * (1f - e), cy);
+                    c.restore();
+                } else {
+                    text.setColor(0xA6FFFFFF);
+                    drawCentered(c, langLabel(russian), cx, cy);
+                }
+                break;
+            }
+            case T_SUGG: {
+                text.setColor(COLOR_LABEL);
+                text.setTextSize(16f * sp);
+                text.setFakeBoldText(k.primary);
+                CharSequence t = TextUtils.ellipsize(k.label, text, k.rect.width() - 10 * u, TextUtils.TruncateAt.END);
+                drawCentered(c, t.toString(), cx, cy);
+                text.setFakeBoldText(false);
                 break;
             }
             case T_SHIFT: {
@@ -614,6 +694,15 @@ public class KeyboardView extends View {
                 break;
             }
         }
+    }
+
+    private static String langLabel(boolean ru) {
+        return ru ? "‹  Русский  ›" : "‹  English  ›";
+    }
+
+    private float langAnimT(long now) {
+        if (langAnimStart == 0) return 1f;
+        return clamp01((now - langAnimStart) / 280f);
     }
 
     private void drawPopup(Canvas c) {
@@ -709,8 +798,18 @@ public class KeyboardView extends View {
         if (k.type == T_CHAR && k.alts != null) {
             p.longPress = () -> showPopup(p);
             handler.postDelayed(p.longPress, 380);
-        } else if (k.type == T_LANG) {
+        } else if (k.type == T_SPACE) {
+            // долгое нажатие на пробел — режим перемещения курсора
             p.longPress = () -> {
+                p.longPress = null;
+                p.cursorMode = true;
+                p.lastX = p.curX;
+                feedback(T_SPACE);
+            };
+            handler.postDelayed(p.longPress, 350);
+        } else if (k.type == T_SETTINGS) {
+            p.longPress = () -> {
+                p.longPress = null;
                 p.cancelled = true;
                 if (listener != null) listener.onImePicker();
             };
@@ -733,6 +832,7 @@ public class KeyboardView extends View {
         p.downX = x;
         p.downY = y;
         p.lastX = x;
+        p.curX = x;
         ptrs.put(id, p);
 
         press(k);
@@ -753,6 +853,7 @@ public class KeyboardView extends View {
     private void onMove(int id, float x, float y) {
         Ptr p = ptrs.get(id);
         if (p == null) return;
+        p.curX = x;
 
         if (p.popup) {
             int s = popupIndex(x);
@@ -765,11 +866,13 @@ public class KeyboardView extends View {
 
         Key k = p.key;
         if (k.type == T_SPACE) {
-            // свайп по пробелу двигает курсор
-            if (!p.cursorMoved) {
-                if (Math.abs(x - p.downX) < 18 * dp) return;
-                p.cursorMoved = true;
-                p.lastX = x;
+            if (!p.cursorMode) {
+                // свайп по пробелу влево/вправо — смена языка
+                if (!p.langSwitched && Math.abs(x - p.downX) > 36 * dp) {
+                    p.langSwitched = true;
+                    cancelLong(p);
+                    switchLanguage(p, x > p.downX ? 1 : -1);
+                }
                 return;
             }
             float step = 11 * dp;
@@ -820,7 +923,10 @@ public class KeyboardView extends View {
                 commitChar(k.label);
                 break;
             case T_SPACE:
-                if (!p.cursorMoved) listener.onSpace();
+                if (!p.cursorMode && !p.langSwitched) listener.onSpace();
+                break;
+            case T_SUGG:
+                listener.onSuggestion(k.label);
                 break;
             case T_ENTER:
                 listener.onEnter();
@@ -837,11 +943,6 @@ public class KeyboardView extends View {
                 mode = MODE_LETTERS;
                 build();
                 break;
-            case T_LANG:
-                russian = !russian;
-                listener.onLanguageChanged(russian);
-                build();
-                break;
             case T_SETTINGS:
                 listener.onSettings();
                 break;
@@ -852,6 +953,25 @@ public class KeyboardView extends View {
                 if (clipText != null) listener.onPasteClip();
                 break;
         }
+    }
+
+    private void switchLanguage(Ptr p, int dir) {
+        russian = !russian;
+        langAnimDir = dir;
+        langAnimStart = SystemClock.uptimeMillis();
+        if (listener != null) listener.onLanguageChanged(russian);
+        feedback(T_SPACE);
+        Key old = p.key;
+        build();
+        // переносим «нажатость» на новый пробел, чтобы анимация не дёрнулась
+        for (Key k : rows.get(rows.size() - 1)) {
+            if (k.type == T_SPACE) {
+                k.p = old.p;
+                p.key = k;
+                break;
+            }
+        }
+        tick();
     }
 
     private void commitChar(String s) {
