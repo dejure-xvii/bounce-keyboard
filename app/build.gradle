@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.bratan.bouncekeys'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.bratan.bouncekeys'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    signingConfigs {
+        // Постоянный ключ, чтобы новые сборки ставились поверх старых без удаления.
+        bounce {
+            storeFile file('bounce.jks')
+            storePassword 'bouncekeys'
+            keyAlias 'bounce'
+            keyPassword 'bouncekeys'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.bounce
+        }
+        debug {
+            signingConfig signingConfigs.bounce
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

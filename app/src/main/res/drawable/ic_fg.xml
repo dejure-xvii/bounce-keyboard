@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- клавиша -->
+    <path
+        android:fillColor="#3A3A3F"
+        android:pathData="M36,54 L72,54 A6,6 0 0 1 78,60 L78,72 A6,6 0 0 1 72,78 L36,78 A6,6 0 0 1 30,72 L30,60 A6,6 0 0 1 36,54 Z" />
+    <!-- прыгающая буква -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,30 m-7,0 a7,7 0 1 0 14,0 a7,7 0 1 0 -14,0" />
+    <path
+        android:strokeColor="#4A66F5"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M54,43 L54,50" />
+</vector>
