@@ -22,6 +22,9 @@ import android.widget.TextView;
 public class SettingsActivity extends Activity {
 
     private TextView status;
+    private TextView updStatus;
+    private Button updBtn;
+    private Updater updater;
     private SharedPreferences sp;
     private float dp;
 
@@ -55,6 +58,35 @@ public class SettingsActivity extends Activity {
         status.setPadding(0, (int) (16 * dp), 0, (int) (8 * dp));
         ll.addView(status);
 
+        // ---- обновления
+        addHeader(ll, "Обновление");
+        TextView ver = new TextView(this);
+        ver.setText("Версия " + Updater.localVersionName(this));
+        ver.setTextSize(14);
+        ver.setAlpha(0.7f);
+        ll.addView(ver);
+        updStatus = new TextView(this);
+        updStatus.setTextSize(15);
+        updStatus.setPadding(0, (int) (6 * dp), 0, (int) (6 * dp));
+        ll.addView(updStatus);
+        updBtn = new Button(this);
+        updBtn.setText("Обновить");
+        ll.addView(updBtn);
+        updater = new Updater(this, new Updater.Ui() {
+            @Override
+            public void status(String text) {
+                updStatus.setText(text);
+            }
+
+            @Override
+            public void done(boolean available) {
+                updBtn.setText(available ? "Скачать и установить" : "Обновить");
+            }
+        });
+        updBtn.setOnClickListener(v -> updater.update());
+        updater.check();
+
+        addHeader(ll, "Подключение");
         Button enable = new Button(this);
         enable.setText("1. Включить клавиатуру");
         enable.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));

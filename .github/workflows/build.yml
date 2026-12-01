@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,7 +25,18 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk BounceKeyboard.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: BounceKeyboard-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: BounceKeyboard.apk
+
+      # Релиз — отсюда приложение само скачивает обновления
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Bounce Keyboard 1.${{ github.run_number }}
+          files: BounceKeyboard.apk
+          make_latest: true

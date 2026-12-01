@@ -10,8 +10,10 @@ android {
         applicationId 'com.bratan.bouncekeys'
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        // номер сборки GitHub Actions = номер версии (для автообновления)
+        def runNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+        versionCode runNumber
+        versionName "1.${runNumber}"
     }
 
     signingConfigs {
