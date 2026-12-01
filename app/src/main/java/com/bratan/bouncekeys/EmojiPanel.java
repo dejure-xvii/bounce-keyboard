@@ -29,6 +29,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Панель эмодзи с объёмными 3D-картинками (Microsoft Fluent Emoji, MIT). */
 public class EmojiPanel extends LinearLayout {
@@ -68,6 +70,7 @@ public class EmojiPanel extends LinearLayout {
         }
     };
 
+    private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private final GridView grid;
     private final Adapter adapter = new Adapter();
     private final View[] tabs = new View[GROUPS + 1];
@@ -164,6 +167,35 @@ public class EmojiPanel extends LinearLayout {
         setActiveTab(recent.isEmpty() ? 1 : 0);
     }
 
+    private Bitmap decode(int img) {
+        try (InputStream in = getContext().getAssets().open("emoji/" + img + ".webp")) {
+            return BitmapFactory.decodeStream(in);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Картинка для сетки: из кэша сразу, иначе грузим в фоне и подставляем, когда готова. */
+    private void loadInto(final ImageView iv, final String emoji, final int img) {
+        Bitmap b = cache.get(img);
+        if (b != null) {
+            iv.setImageBitmap(b);
+            return;
+        }
+        iv.setImageBitmap(null);
+        decoder.execute(() -> {
+            Bitmap d = cache.get(img);
+            if (d == null) {
+                d = decode(img);
+                if (d != null) cache.put(img, d);
+            }
+            final Bitmap res = d;
+            handler.post(() -> {
+                if (emoji.equals(iv.getTag())) iv.setImageBitmap(res);
+            });
+        });
+    }
+
     Bitmap bitmap(int img) {
         if (img < 0) return null;
         Bitmap b = cache.get(img);
@@ -242,7 +274,8 @@ public class EmojiPanel extends LinearLayout {
             iv.setScaleY(1f);
             String e = items.get(pos);
             iv.setTag(e);
-            iv.setImageBitmap(e == null ? null : bitmap(itemImg.get(pos)));
+            if (e == null) iv.setImageBitmap(null);
+            else loadInto(iv, e, itemImg.get(pos));
             return iv;
         }
     }

@@ -4,7 +4,9 @@ import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.os.PersistableBundle;
-import android.widget.FrameLayout;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -40,6 +42,8 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
     static final String PREFS = "bounce";
 
     private KeyboardView kv;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable refresh = this::refreshState;
     private ClipPanel clipPanel;
     private EmojiPanel emojiPanel;
     // последнее автоисправление — чтобы Backspace мог его отменить
@@ -90,13 +94,8 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         clipPanel.setListener(this);
         clipPanel.setVisibility(View.GONE);
 
-        FrameLayout root = new FrameLayout(this);
-        root.addView(kv, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
-        lp.topMargin = kv.getStripHeight();
-        root.addView(clipPanel, lp);
+        KeyboardRoot root = new KeyboardRoot(this, kv);
+        root.addPanel(clipPanel);
 
         emojiPanel = new EmojiPanel(this);
         emojiPanel.setListener(new EmojiPanel.Listener() {
@@ -118,10 +117,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
             }
         });
         emojiPanel.setVisibility(View.GONE);
-        FrameLayout.LayoutParams lp2 = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
-        lp2.topMargin = kv.getStripHeight();
-        root.addView(emojiPanel, lp2);
+        root.addPanel(emojiPanel);
         return root;
     }
 
@@ -148,8 +144,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         captureClip();
         selStart = info.initialSelStart;
         selEnd = info.initialSelEnd;
-        updateShift();
-        updateSuggestions();
+        scheduleRefresh();
         applyBlur();
     }
 
@@ -174,20 +169,40 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd);
         selStart = newSelStart;
         selEnd = newSelEnd;
-        updateShift();
-        updateSuggestions();
+        scheduleRefresh();
     }
 
-    private void updateShift() {
+    /** Обновление регистра и подсказок — не чаще одного раза за кадр. */
+    private void scheduleRefresh() {
+        handler.removeCallbacks(refresh);
+        handler.post(refresh);
+    }
+
+    /** Один запрос текста у приложения на всё: и для заглавной буквы, и для подсказок. */
+    private void refreshState() {
         if (kv == null) return;
         InputConnection ic = getCurrentInputConnection();
         EditorInfo ei = getCurrentInputEditorInfo();
-        boolean caps = false;
-        if (ic != null && ei != null && prefs().getBoolean("autocaps", true)
-                && (ei.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT) {
-            caps = ic.getCursorCapsMode(ei.inputType) != 0;
+        if (ic == null || ei == null) {
+            kv.setAutoShift(false);
+            kv.setSuggestions(null);
+            return;
         }
-        kv.setAutoShift(caps);
+        boolean text = (ei.inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT;
+        boolean wantCaps = text && prefs().getBoolean("autocaps", true);
+        int capModes = ei.inputType & (InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                | InputType.TYPE_TEXT_FLAG_CAP_WORDS | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        boolean wantSugg = suggestField(ei) && selStart == selEnd;
+        if (!(wantCaps && capModes != 0) && !wantSugg) {
+            kv.setAutoShift(false);
+            kv.setSuggestions(null);
+            return;
+        }
+        CharSequence before = ic.getTextBeforeCursor(64, 0);
+        if (before == null) before = "";
+        kv.setAutoShift(wantCaps && capModes != 0
+                && TextUtils.getCapsMode(before, before.length(), capModes) != 0);
+        updateSuggestions(wantSugg ? wordFrom(before) : "");
     }
 
     // ---------------------------------------------------------------- подсказки слов
@@ -211,9 +226,10 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
 
     /** Слово, которое сейчас набирается (буквы прямо перед курсором). */
     private String currentWord(InputConnection ic) {
-        CharSequence after = ic.getTextAfterCursor(1, 0);
-        if (after != null && after.length() > 0 && Character.isLetter(after.charAt(0))) return "";
-        CharSequence b = ic.getTextBeforeCursor(48, 0);
+        return wordFrom(ic.getTextBeforeCursor(48, 0));
+    }
+
+    private static String wordFrom(CharSequence b) {
         if (b == null) return "";
         int i = b.length();
         while (i > 0 && wordChar(b.charAt(i - 1))) i--;
@@ -236,15 +252,7 @@ public class BounceIME extends InputMethodService implements KeyboardView.Listen
         return sugg;
     }
 
-    private void updateSuggestions() {
-        if (kv == null) return;
-        InputConnection ic = getCurrentInputConnection();
-        EditorInfo ei = getCurrentInputEditorInfo();
-        if (ic == null || !suggestField(ei) || selStart != selEnd) {
-            kv.setSuggestions(null);
-            return;
-        }
-        String typed = currentWord(ic);
+    private void updateSuggestions(String typed) {
         if (typed.isEmpty()) {
             kv.setSuggestions(null);
             return;

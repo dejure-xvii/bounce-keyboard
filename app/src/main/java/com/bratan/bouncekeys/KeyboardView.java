@@ -267,6 +267,10 @@ public class KeyboardView extends View {
         invalidate();
     }
 
+    public int getBottomInset() {
+        return bottomInset;
+    }
+
     public int getStripHeight() {
         return (int) stripH;
     }
